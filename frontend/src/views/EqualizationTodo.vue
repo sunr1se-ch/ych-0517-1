@@ -40,13 +40,13 @@
               <div class="metric-value">{{ batch.withering_hours }} h</div>
               <div class="metric-label">已萎凋 / 目标 {{ batch.target_withering_hours }}h</div>
             </div>
-            <div class="metric-card danger">
+            <div class="metric-card" :class="{ danger: batch.moisture_diff > (thresholds?.moisture_diff_threshold || 7) }">
               <div class="metric-value">{{ batch.moisture_diff }}%</div>
-              <div class="metric-label">含水率差 (阈值 7%)</div>
+              <div class="metric-label">含水率差 (阈值 {{ thresholds?.moisture_diff_threshold || 7 }}%)</div>
             </div>
-            <div class="metric-card danger">
+            <div class="metric-card" :class="{ danger: batch.last_curl < (thresholds?.curl_percentage_threshold || 58) }">
               <div class="metric-value">{{ batch.last_curl }}%</div>
-              <div class="metric-label">最新卷曲度 (阈值 58%)</div>
+              <div class="metric-label">最新卷曲度 (阈值 {{ thresholds?.curl_percentage_threshold || 58 }}%)</div>
             </div>
             <div class="metric-card">
               <div class="metric-value">{{ batch.curl_records?.length || 0 }}</div>
@@ -54,8 +54,8 @@
             </div>
           </div>
 
-          <div class="alert alert-danger" style="margin-bottom: 16px;">
-            <strong>触发原因：</strong><br>
+          <div :class="['alert', showRecheckInfo(batch) ? 'alert-info' : 'alert-danger']" style="margin-bottom: 16px;">
+            <strong>{{ showRecheckInfo(batch) ? '📋 触发原因（已变化）：' : '触发原因：' }}</strong><br>
             {{ batch.equalization?.trigger_reason || '待匀叶条件已满足' }}
           </div>
 
@@ -65,7 +65,7 @@
               在「待匀叶」状态下，继续记录含水率或抽检卷曲度，系统会重新判定：
             </p>
             <ul style="margin-top: 8px; margin-left: 20px; font-size: 14px;">
-              <li>若<strong>含水率差降至 ≤ 7%</strong> 或 <strong>最新2次卷曲度 ≥ 58%</strong>，触发原因将自动更新为"条件已变化，可正常放行"</li>
+              <li>若<strong>含水率差降至 ≤ {{ thresholds?.moisture_diff_threshold || 7 }}%</strong> 或 <strong>连续{{ thresholds?.curl_consecutive_count || 2 }}次卷曲度 ≥ {{ thresholds?.curl_percentage_threshold || 58 }}%</strong>，触发原因将自动更新为"条件已变化，可正常放行"</li>
               <li>但批次仍保持「待匀叶」状态，需<strong>匀叶员人工确认</strong>后方可解除</li>
               <li>匀叶员可根据实际情况决定是否需要重新翻拌，或直接确认放行</li>
             </ul>
@@ -129,6 +129,7 @@
 <script setup>
 import { ref, onMounted, defineEmits } from 'vue'
 import { getPendingEqualizations, confirmEqualization } from '../api'
+import { fetchThresholds, shouldShowConditionChanged } from '../utils/equalizationCheck'
 
 const emit = defineEmits(['update-pending'])
 
@@ -137,6 +138,7 @@ const loading = ref(true)
 const showConfirmModal = ref(false)
 const selectedBatch = ref(null)
 const submitting = ref(false)
+const thresholds = ref(null)
 
 const confirmForm = ref({
   confirmed_by: '',
@@ -144,14 +146,15 @@ const confirmForm = ref({
 })
 
 const showRecheckInfo = (batch) => {
-  if (!batch.equalization) return false
-  return batch.equalization.trigger_reason.includes('条件已变化') ||
-         (batch.moisture_diff !== null && batch.moisture_diff <= 7)
+  return shouldShowConditionChanged(batch, batch.curl_records, thresholds.value)
 }
 
 const fetchPending = async () => {
   loading.value = true
   try {
+    if (!thresholds.value) {
+      thresholds.value = await fetchThresholds()
+    }
     const res = await getPendingEqualizations()
     pendingBatches.value = res.data
     emit('update-pending')

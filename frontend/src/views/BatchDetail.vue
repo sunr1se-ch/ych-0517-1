@@ -10,15 +10,51 @@
     </div>
 
     <div v-else>
+      <div class="card" v-if="threeConditions && batch.status !== 'rolling' && batch.status !== 'completed'">
+        <div class="three-conditions-header">
+          <h3 class="three-conditions-title">待匀叶三条件进度</h3>
+          <span
+            :class="['status-badge', getWarningLevelClass(threeConditions.warningLevel)]"
+            style="font-size: 14px; padding: 6px 14px;"
+          >
+            {{ getWarningLevelText(threeConditions.warningLevel) }} ({{ threeConditions.satisfiedCount }}/3)
+          </span>
+        </div>
+        <div class="three-conditions-grid">
+          <div
+            v-for="cond in threeConditions.details"
+            :key="cond.key"
+            class="condition-card"
+            :class="{ satisfied: cond.satisfied }"
+          >
+            <div class="condition-card-icon">{{ cond.satisfied ? '✓' : '○' }}</div>
+            <div class="condition-card-content">
+              <div class="condition-card-label">{{ cond.label }}</div>
+              <div class="condition-card-value">{{ cond.value }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="card" v-if="batch.status === 'pending_equalization'">
-        <div class="alert alert-danger" style="margin-bottom: 0;">
-          <strong>⚠️ 该批次需要匀叶处理</strong><br>
+        <div class="alert" :class="showConditionChanged ? 'alert-info' : 'alert-danger'" style="margin-bottom: 0;">
+          <strong v-if="!showConditionChanged">⚠️ 该批次需要匀叶处理</strong>
+          <strong v-else>📋 待匀叶条件已变化</strong>
+          <br>
           <p style="margin-top: 8px; font-size: 14px;">
             {{ batch.equalization?.trigger_reason || '触发条件已满足，需匀叶员确认后方可进入揉捻' }}
           </p>
+          <div v-if="showConditionChanged" style="margin-top: 8px; font-size: 13px; color: #666;">
+            <p>条件已变化可正常放行，但仍需人工确认。匀叶员可根据实际情况决定：</p>
+            <ul style="margin-left: 20px; margin-top: 4px;">
+              <li>是否需要重新翻拌</li>
+              <li>或直接确认放行</li>
+            </ul>
+          </div>
           <button
             v-if="!batch.equalization?.is_confirmed"
-            class="btn btn-danger"
+            class="btn"
+            :class="showConditionChanged ? 'btn-info' : 'btn-danger'"
             style="margin-top: 12px;"
             @click="goToEqualization"
           >
@@ -241,6 +277,41 @@
         </div>
       </div>
     </div>
+
+    <div v-if="showEqualizationAlert" class="modal-mask" @click.self="showEqualizationAlert = false">
+      <div class="modal">
+        <div class="alert" :class="alertContent.type === 'danger' ? 'alert-danger' : 'alert-info'" style="margin-bottom: 16px;">
+          <strong>{{ alertContent.title }}</strong><br>
+          <p style="margin-top: 8px; font-size: 14px;">{{ alertContent.reason }}</p>
+          <div v-if="alertContent.type === 'info'" style="margin-top: 12px; font-size: 13px; color: #666;">
+            <p style="font-weight: 600; color: #333; margin-bottom: 8px;">📋 待匀叶期间再次抽检说明：</p>
+            <p>在「待匀叶」状态下，继续记录含水率或抽检卷曲度，系统会重新判定：</p>
+            <ul style="margin-top: 8px; margin-left: 20px;">
+              <li>若<strong>含水率差降至阈值以内</strong> 或 <strong>连续N次卷曲度达标</strong>，触发原因将自动更新为"条件已变化，可正常放行"</li>
+              <li>但批次仍保持「待匀叶」状态，需<strong>匀叶员人工确认</strong>后方可解除</li>
+              <li>匀叶员可根据实际情况决定是否需要重新翻拌，或直接确认放行</li>
+            </ul>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-outline" @click="showEqualizationAlert = false">知道了</button>
+          <button
+            v-if="alertContent.type === 'danger'"
+            class="btn btn-danger"
+            @click="showEqualizationAlert = false; goToEqualization()"
+          >
+            前往匀叶确认
+          </button>
+          <button
+            v-else
+            class="btn btn-info"
+            @click="showEqualizationAlert = false; goToEqualization()"
+          >
+            前往匀叶确认
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -253,10 +324,16 @@ import {
   getBatch, getMoistureRecords, getCurlRecords, getBatchStatus,
   addMoistureRecord, addCurlRecord, startRolling
 } from '../api'
+import {
+  fetchThresholds, checkThreeConditions, getWarningLevelText,
+  getWarningLevelClass, shouldShowConditionChanged, buildTriggerReason
+} from '../utils/equalizationCheck'
 
 const props = defineProps(['id'])
 const route = useRoute()
 const router = useRouter()
+
+const emit = defineEmits(['update-pending'])
 
 const batchId = computed(() => props.id || route.params.id)
 
@@ -273,6 +350,9 @@ const showCurlModal = ref(false)
 const submittingMoisture = ref(false)
 const submittingCurl = ref(false)
 const startingRolling = ref(false)
+const thresholds = ref(null)
+const showEqualizationAlert = ref(false)
+const alertContent = ref({ type: '', title: '', reason: '' })
 
 const moistureForm = ref({
   upper_moisture: null,
@@ -304,16 +384,28 @@ const getStatusClass = (status) => {
 
 const getMoistureDiffClass = (diff) => {
   if (diff === null) return ''
-  if (diff > 7) return 'danger'
-  if (diff > 5) return 'warning'
+  const t = thresholds.value?.moisture_diff_threshold || 7
+  if (diff > t) return 'danger'
+  if (diff > t - 2) return 'warning'
   return ''
 }
 
 const getCurlClass = (curl) => {
   if (curl === null) return ''
-  if (curl < 58) return 'danger'
+  const t = thresholds.value?.curl_percentage_threshold || 58
+  if (curl < t) return 'danger'
   return ''
 }
+
+const threeConditions = computed(() => {
+  if (!batch.value || !thresholds.value) return null
+  return checkThreeConditions(batch.value, curlRecords.value, thresholds.value)
+})
+
+const showConditionChanged = computed(() => {
+  if (!batch.value || !thresholds.value) return false
+  return shouldShowConditionChanged(batch.value, curlRecords.value, thresholds.value)
+})
 
 const renderMoistureChart = () => {
   if (moistureRecords.value.length === 0) return
@@ -439,9 +531,15 @@ const renderMoistureChart = () => {
   moistureChart.setOption(option)
 }
 
+let prevBatchStatus = null
+let prevTriggerReason = null
+
 const fetchAllData = async () => {
   loading.value = true
   try {
+    if (!thresholds.value) {
+      thresholds.value = await fetchThresholds()
+    }
     const [batchRes, moistureRes, curlRes, statusRes] = await Promise.all([
       getBatch(batchId.value),
       getMoistureRecords(batchId.value),
@@ -465,6 +563,52 @@ const fetchAllData = async () => {
   }
 }
 
+const checkStatusChange = () => {
+  if (!batch.value || !thresholds.value) return
+
+  const newStatus = batch.value.status
+  const newReason = batch.value.equalization?.trigger_reason || null
+  const newCheck = checkThreeConditions(batch.value, curlRecords.value, thresholds.value)
+
+  let alertType = null
+
+  if (prevBatchStatus !== 'pending_equalization' && newStatus === 'pending_equalization') {
+    alertType = 'new_pending'
+  } else if (prevBatchStatus === 'pending_equalization' && newStatus === 'pending_equalization') {
+    if (prevTriggerReason !== newReason && newCheck.satisfiedCount < 3) {
+      alertType = 'condition_changed'
+    }
+  } else if (prevBatchStatus === 'pending_equalization' && newStatus === 'ready_for_rolling') {
+    if (newCheck.satisfiedCount < 3) {
+      alertType = 'condition_changed'
+    }
+  }
+
+  if (alertType) {
+    let reasonText = ''
+    if (alertType === 'new_pending') {
+      reasonText = newReason || buildTriggerReason(batch.value, curlRecords.value, thresholds.value)
+      alertContent.value = {
+        type: 'danger',
+        title: '⚠️ 批次已进入待匀叶状态',
+        reason: reasonText
+      }
+    } else if (alertType === 'condition_changed') {
+      reasonText = batch.value.equalization?.trigger_reason || 
+        '条件已变化，可正常放行，但仍需人工确认'
+      alertContent.value = {
+        type: 'info',
+        title: '📋 待匀叶条件已变化',
+        reason: reasonText
+      }
+    }
+    showEqualizationAlert.value = true
+  }
+
+  prevBatchStatus = newStatus
+  prevTriggerReason = newReason
+}
+
 const submitMoisture = async () => {
   if (moistureForm.value.upper_moisture === null || moistureForm.value.lower_moisture === null) {
     alert('请填写完整的含水率数据')
@@ -472,10 +616,15 @@ const submitMoisture = async () => {
   }
   submittingMoisture.value = true
   try {
+    prevBatchStatus = batch.value?.status
+    prevTriggerReason = batch.value?.equalization?.trigger_reason || null
+    
     await addMoistureRecord(batchId.value, moistureForm.value)
     showMoistureModal.value = false
     moistureForm.value = { upper_moisture: null, lower_moisture: null, recorded_by: '' }
     await fetchAllData()
+    checkStatusChange()
+    emit('update-pending')
   } catch (e) {
     alert(e.response?.data?.detail || '提交失败')
   } finally {
@@ -490,10 +639,15 @@ const submitCurl = async () => {
   }
   submittingCurl.value = true
   try {
+    prevBatchStatus = batch.value?.status
+    prevTriggerReason = batch.value?.equalization?.trigger_reason || null
+    
     await addCurlRecord(batchId.value, curlForm.value)
     showCurlModal.value = false
     curlForm.value = { curl_percentage: null, sampled_by: '' }
     await fetchAllData()
+    checkStatusChange()
+    emit('update-pending')
   } catch (e) {
     alert(e.response?.data?.detail || '提交失败')
   } finally {
@@ -562,4 +716,96 @@ onMounted(() => {
 }
 .text-success { color: #27ae60; }
 .text-danger { color: #e74c3c; }
+
+.three-conditions-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.three-conditions-title {
+  font-size: 16px;
+  color: #8B4513;
+  margin: 0;
+}
+.three-conditions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+.condition-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  background: #faf7f2;
+  border: 2px solid #e8e0d5;
+  border-radius: 8px;
+  transition: all 0.3s;
+}
+.condition-card.satisfied {
+  background: #fef5f5;
+  border-color: #f5c6cb;
+}
+.condition-card-icon {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #e8e0d5;
+  color: #999;
+  border-radius: 50%;
+  font-weight: 700;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+.condition-card.satisfied .condition-card-icon {
+  background: #e74c3c;
+  color: white;
+}
+.condition-card-content {
+  flex: 1;
+  min-width: 0;
+}
+.condition-card-label {
+  font-size: 13px;
+  color: #666;
+  margin-bottom: 4px;
+}
+.condition-card.satisfied .condition-card-label {
+  color: #e74c3c;
+  font-weight: 600;
+}
+.condition-card-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: #333;
+  font-family: monospace;
+}
+.warning-normal {
+  background: #27ae60;
+  color: white;
+}
+.warning-warning {
+  background: #f39c12;
+  color: white;
+}
+.warning-pending {
+  background: #e74c3c;
+  color: white;
+  animation: pulse 1.5s infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+.btn-info {
+  background: #3498db;
+  color: white;
+  border: none;
+}
+.btn-info:hover {
+  background: #2980b9;
+}
 </style>
