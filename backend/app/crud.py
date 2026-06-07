@@ -138,8 +138,9 @@ def check_needs_equalization(batch: models.Batch) -> Tuple[bool, str]:
 
 def check_and_update_batch_status(db: Session, batch: models.Batch):
     needs_eq, reason = check_needs_equalization(batch)
+    target_reached = is_target_withering_reached(batch)
 
-    if needs_eq and batch.status != "pending_equalization":
+    if needs_eq and batch.status not in ["pending_equalization", "rolling", "completed"]:
         batch.status = "pending_equalization"
 
         if not batch.equalization:
@@ -150,11 +151,21 @@ def check_and_update_batch_status(db: Session, batch: models.Batch):
             )
             db.add(equalization)
 
-    elif not needs_eq and batch.status == "pending_equalization":
-        if batch.equalization and not batch.equalization.is_confirmed:
-            batch.equalization.trigger_reason = reason + "（条件已变化，可正常放行）"
+    elif not needs_eq and target_reached and batch.status in ["withering", "pending_equalization"]:
+        if batch.status == "pending_equalization":
+            if batch.equalization and not batch.equalization.is_confirmed:
+                batch.equalization.trigger_reason = reason + "（条件已变化，可正常放行）"
+                batch.equalization.is_confirmed = True
+                batch.equalization.confirmed_by = "系统自动放行"
+                batch.equalization.confirmed_at = datetime.now()
+
+        batch.status = "ready_for_rolling"
 
 def enrich_batch_status(db: Session, batch: models.Batch) -> schemas.Batch:
+    check_and_update_batch_status(db, batch)
+    db.commit()
+    db.refresh(batch)
+
     batch.moisture_diff = get_latest_moisture_diff(batch)
     batch.withering_hours = calculate_withering_hours(batch)
     last_curls = get_last_curl_percentages(batch, 1)
@@ -169,17 +180,15 @@ def get_batch_status_check(db: Session, batch_id: int) -> schemas.BatchStatusChe
     if not batch:
         return None
 
+    check_and_update_batch_status(db, batch)
+    db.commit()
+    db.refresh(batch)
+
     needs_eq, reason = check_needs_equalization(batch)
     last_two_curls = get_last_curl_percentages(batch, 2)
     moisture_diff = get_latest_moisture_diff(batch) or 0.0
 
-    can_start_rolling = (
-        is_target_withering_reached(batch) and
-        not needs_eq and
-        batch.status not in ["withering", "pending_equalization"]
-    ) or (
-        batch.status == "ready_for_rolling"
-    )
+    can_start_rolling = batch.status == "ready_for_rolling"
 
     return schemas.BatchStatusCheck(
         batch_id=batch_id,
