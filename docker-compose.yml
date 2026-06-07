@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  backend:
+    build: ./backend
+    container_name: dianhong-backend
+    ports:
+      - "8100:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - DATABASE_URL=sqlite:///./data/dianhong.db
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    container_name: dianhong-frontend
+    ports:
+      - "8101:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  data:

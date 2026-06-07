@@ -1,0 +1,30 @@
+# 依赖目录
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# 构建产物
+dist/
+build/
+
+# 数据库
+data/*.db
+data/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 环境变量
+.env
+.env.local
+
+# 日志
+*.log
+npm-debug.log*
+
+# Docker
+docker-compose.override.yml
